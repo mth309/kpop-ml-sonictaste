@@ -79,22 +79,38 @@ def _extract_paren_candidates(title: str) -> List[str]:
     return cands
 
 
-def _artist_matches(expected_artist: str, candidate_artist: str) -> bool:
-    """Returns True if candidate_artist matches expected_artist or a known K-Pop alias."""
+def _artist_match_score(expected_artist: str, candidate_artist: str) -> float:
+    """Scores artist match quality (1.0 exact/alias, 0.90 collab token, 0.75 substring/fuzzy, 0.0 mismatch)."""
     exp_norm = _normalize_text(expected_artist)
     cand_norm = _normalize_text(candidate_artist)
     if not exp_norm or not cand_norm:
-        return False
-    if exp_norm in cand_norm or cand_norm in exp_norm:
-        return True
+        return 0.0
+    if exp_norm == cand_norm:
+        return 1.0
 
     aliases = ARTIST_ALIASES.get(expected_artist.strip().casefold(), [])
     for alias in aliases:
         alias_norm = _normalize_text(alias)
-        if alias_norm and (alias_norm in cand_norm or cand_norm in alias_norm):
-            return True
+        if not alias_norm:
+            continue
+        if alias_norm == cand_norm:
+            return 1.0
+        if alias_norm in cand_norm or cand_norm in alias_norm:
+            return 0.85
 
-    return SequenceMatcher(None, exp_norm, cand_norm).ratio() >= 0.80
+    collab_tokens = [_normalize_text(p) for p in re.split(r"(?:,|&|/|\bfeat\.?\b|\bft\.?\b|\bx\b)", candidate_artist, flags=re.IGNORECASE)]
+    if exp_norm in collab_tokens:
+        return 0.90
+
+    if exp_norm in cand_norm or cand_norm in exp_norm:
+        return 0.75
+
+    return 0.75 if SequenceMatcher(None, exp_norm, cand_norm).ratio() >= 0.80 else 0.0
+
+
+def _artist_matches(expected_artist: str, candidate_artist: str) -> bool:
+    """Returns True if candidate_artist matches expected_artist or a known K-Pop alias."""
+    return _artist_match_score(expected_artist, candidate_artist) > 0.0
 
 
 def _title_similarity(expected_title: str, candidate_title: str) -> float:
@@ -141,7 +157,7 @@ def _select_best_preview(
     candidates: Iterable[Tuple[str, str, str]],
 ) -> Optional[Tuple[str, str, str]]:
     """Selects the highest-similarity verified (preview_url, artist, title) candidate."""
-    best_score = 0.0
+    best_rank = (0.0, 0.0)
     best_hit: Optional[Tuple[str, str, str]] = None
     reject_source = bool(_REJECT_PREVIEW_RE.search(title))
     for preview_url, cand_artist, cand_title in candidates:
@@ -149,11 +165,13 @@ def _select_best_preview(
             continue
         if _REJECT_PREVIEW_RE.search(cand_title) and not reject_source:
             continue
-        if not _artist_matches(artist, cand_artist):
+        artist_score = _artist_match_score(artist, cand_artist)
+        if artist_score <= 0.0:
             continue
         sim = _title_similarity(title, cand_title)
-        if sim >= 0.72 and sim > best_score:
-            best_score = sim
+        rank = (artist_score, sim)
+        if sim >= 0.72 and rank > best_rank:
+            best_rank = rank
             best_hit = (preview_url, cand_artist, cand_title)
     return best_hit
 

@@ -31,6 +31,20 @@ class TestModelsAndAudio(unittest.TestCase):
         self.assertIsNotNone(_REJECT_PREVIEW_RE.search("Supernova (Remix)"))
         self.assertIsNone(_REJECT_PREVIEW_RE.search("LOVE DIVE"))
 
+        # Exact artist match must beat substring surname collision even with (feat. ...) in title
+        hit = _select_best_preview(
+            "LISA",
+            "When I’m With You",
+            [
+                ("https://example.com/jazz.mp3", "Lisa Hilton", "When I'm With You"),
+                ("https://example.com/real.mp3", "LISA", "When I'm With You (feat. Tyla)"),
+            ],
+        )
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0], "https://example.com/real.mp3")
+        # Substring alias (YENA <-> Choi Yena) still matches when no exact match exists
+        self.assertTrue(_artist_matches("YENA", "Choi Yena"))
+
     def test_embedding_cache_atomic_round_trip(self) -> None:
         rng = np.random.default_rng(7)
         vecs = {

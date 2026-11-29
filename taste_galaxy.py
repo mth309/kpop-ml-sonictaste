@@ -166,6 +166,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   tr:hover td { background:#0f172a88; }
   .num { text-align:right; font-family:ui-monospace,monospace; }
   .pager { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-top:1px solid var(--border); font-size:12px; color:var(--muted); }
+  .combo-wrap { position:relative; display:inline-flex; align-items:center; background:#0f172a; border:1px solid var(--border); border-radius:8px; }
+  .combo-wrap input { border:none; background:transparent; outline:none; width:195px; padding:6px 4px 6px 10px; }
+  .combo-btn { background:transparent; border:none; color:var(--muted); padding:4px 6px; cursor:pointer; font-size:12px; line-height:1; border-radius:4px; }
+  .combo-btn:hover { color:var(--text); background:#1e293b; }
+  .combo-menu { display:none; position:absolute; top:calc(100% + 4px); left:0; width:245px; max-height:260px; overflow-y:auto; background:#0f172a; border:1px solid var(--border); border-radius:8px; box-shadow:0 10px 25px rgba(0,0,0,0.5); z-index:30; }
+  .combo-menu.open { display:block; }
+  .combo-item { padding:6px 10px; font-size:12px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; }
+  .combo-item:hover { background:#1e293b; color:#fff; }
+  .combo-item.active { color:#a5b4fc; font-weight:600; }
 </style>
 </head>
 <body>
@@ -183,8 +192,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <option value="diag">Diagnostic: Predicted vs. Actual ★</option>
         <option value="table">Table: Ranked Catalog &amp; Outliers</option>
       </select>
-      <input id="artist-filter" list="artist-list" placeholder="Compare artists (e.g. IVE, aespa)..." oninput="draw()" style="width:230px;" />
-      <datalist id="artist-list"></datalist>
+      <div class="combo-wrap" id="artist-combo-wrap">
+        <input id="artist-filter" type="text" placeholder="Compare artists (e.g. IVE, aespa)..." autocomplete="off" oninput="onArtistInput()" onfocus="openArtistDropdown(false)" />
+        <button type="button" class="combo-btn" onclick="clearArtistInput()" title="Clear artist">&times;</button>
+        <button type="button" class="combo-btn" onclick="toggleArtistDropdown()" title="Show all artists">&#9662;</button>
+        <div id="artist-dropdown" class="combo-menu"></div>
+      </div>
       <select id="color-mode" onchange="draw()">
         <option value="rating" selected>Color: Actual Rating (1★–5★)</option>
         <option value="residual">Color: Outlier Gap (Pred - Actual)</option>
@@ -192,7 +205,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <label style="display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); cursor:pointer;">
         <input id="outliers-only" type="checkbox" onchange="draw()" /> Outliers Only (|Gap| &ge; 1.2★)
       </label>
-      <button onclick="document.getElementById('artist-filter').value=''; draw();">Clear</button>
+      <select id="date-field" onchange="draw()" title="Which date column to filter">
+        <option value="sd" selected>Date: Scored On</option>
+        <option value="rd">Date: Release Date</option>
+      </select>
+      <input id="date-from" type="date" onchange="draw()" title="From date (inclusive)" />
+      <input id="date-to" type="date" onchange="draw()" title="To date (inclusive)" />
+      <label style="display:flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); cursor:pointer;" title="Fade non-matching dots instead of hiding them">
+        <input id="dim-nonmatching" type="checkbox" onchange="draw()" /> Dim Non-Matching
+      </label>
+      <button onclick="clearFilters()">Clear</button>
       <button class="primary" onclick="resetView()">Reset View</button>
     </div>
   </div>
@@ -209,6 +231,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <table>
         <thead>
           <tr>
+            <th class="num" onclick="setSort('id')">ID <span id="sort-id"></span></th>
             <th onclick="setSort('a')">Artist <span id="sort-a"></span></th>
             <th onclick="setSort('t')">Track <span id="sort-t"></span></th>
             <th class="num" onclick="setSort('r')">Actual ★ <span id="sort-r"></span></th>
@@ -241,20 +264,97 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 <script>
 const POINTS = __POINTS_JSON__;
 const STAR_BUCKETS = [
-  { star: 5, label: "5★", color: "#a855f7" },
-  { star: 4, label: "4★", color: "#6366f1" },
-  { star: 3, label: "3★", color: "#38bdf8" },
-  { star: 2, label: "2★", color: "#14b8a6" },
-  { star: 1, label: "1★", color: "#64748b" },
+  { star: 5.0, label: "5.0★", color: "#c084fc" },
+  { star: 4.5, label: "4.5★", color: "#818cf8" },
+  { star: 4.0, label: "4.0★", color: "#38bdf8" },
+  { star: 3.5, label: "3.5★", color: "#34d399" },
+  { star: 3.0, label: "3.0★", color: "#a3e635" },
+  { star: 2.5, label: "2.5★", color: "#fde047" },
+  { star: 2.0, label: "2.0★", color: "#fb923c" },
+  { star: 1.5, label: "1.5★", color: "#f87171" },
+  { star: 1.0, label: "1.0★", color: "#64748b" },
 ];
 const ARTIST_RING_COLORS = ["#facc15", "#f472b6", "#4ade80", "#fb923c"];
-const activeStars = new Set([1, 2, 3, 4, 5]);
+const activeStars = new Set(STAR_BUCKETS.map(b => b.star));
+function starBucket(r) { return Math.round(r * 2) / 2; }
 const artists = Array.from(new Set(POINTS.map(p => p.a))).sort((a, b) => a.localeCompare(b));
-document.getElementById("artist-list").innerHTML = artists.map(a => `<option value="${a.replace(/"/g, '&quot;')}">`).join("");
+const artistSetLower = new Set(artists.map(a => a.toLowerCase()));
+
+function matchesQuery(p, q, includeTrack = false) {
+  const aLow = p.a.toLowerCase();
+  if (artistSetLower.has(q)) return aLow === q;
+  if (aLow.includes(q)) return true;
+  return includeTrack ? p.t.toLowerCase().includes(q) : false;
+}
+
+function renderArtistDropdown(showAll = true) {
+  const input = document.getElementById("artist-filter");
+  const menu = document.getElementById("artist-dropdown");
+  if (!input || !menu) return;
+  const raw = input.value || "";
+  const parts = raw.split(",");
+  const selectedLower = new Set(parts.map(s => s.trim().toLowerCase()).filter(Boolean));
+  const tail = parts[parts.length - 1].trim().toLowerCase();
+  const list = (showAll || !tail) ? artists : artists.filter(a => a.toLowerCase().includes(tail));
+  if (!list.length) {
+    menu.innerHTML = `<div class="combo-item" style="color:var(--muted); cursor:default;">No matching artists</div>`;
+    return;
+  }
+  menu.innerHTML = list.map(a => {
+    const isSel = selectedLower.has(a.toLowerCase());
+    const attr = a.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+    return `<div class="combo-item ${isSel ? 'active' : ''}" data-artist="${attr}" onclick="selectArtistOption(this.dataset.artist)"><span>${a}</span><span>${isSel ? '✓' : ''}</span></div>`;
+  }).join("");
+}
+window.openArtistDropdown = function(showAll = true) {
+  renderArtistDropdown(showAll);
+  document.getElementById("artist-dropdown")?.classList.add("open");
+};
+window.toggleArtistDropdown = function() {
+  const menu = document.getElementById("artist-dropdown");
+  if (!menu) return;
+  if (menu.classList.contains("open")) {
+    menu.classList.remove("open");
+  } else {
+    openArtistDropdown(true);
+  }
+};
+window.onArtistInput = function() {
+  openArtistDropdown(false);
+  draw();
+};
+window.selectArtistOption = function(name) {
+  const input = document.getElementById("artist-filter");
+  const raw = input.value || "";
+  if (raw.includes(",")) {
+    const prefix = raw.slice(0, raw.lastIndexOf(",") + 1).trimEnd();
+    input.value = `${prefix} ${name}`.trim();
+  } else {
+    input.value = name;
+  }
+  document.getElementById("artist-dropdown")?.classList.remove("open");
+  draw();
+};
+window.clearArtistInput = function() {
+  document.getElementById("artist-filter").value = "";
+  document.getElementById("artist-dropdown")?.classList.remove("open");
+  draw();
+};
+document.addEventListener("click", (e) => {
+  const wrap = document.getElementById("artist-combo-wrap");
+  if (wrap && !wrap.contains(e.target)) {
+    document.getElementById("artist-dropdown")?.classList.remove("open");
+  }
+});
 
 function renderLegend(artistQueries = []) {
-  const counts = { 1:0, 2:0, 3:0, 4:0, 5:0 };
-  for (const p of POINTS) counts[Math.floor(p.r)] = (counts[Math.floor(p.r)] || 0) + 1;
+  const counts = {};
+  for (const b of STAR_BUCKETS) counts[b.star] = 0;
+  for (const p of POINTS) {
+    const sb = starBucket(p.r);
+    counts[sb] = (counts[sb] || 0) + 1;
+  }
+  const starControlsHtml = `<button class="pill" onclick="selectAllStars()" title="Select all star tiers">All</button><button class="pill" onclick="clearAllStars()" title="Deselect all star tiers">None</button>`;
   const starHtml = STAR_BUCKETS.map(b => {
     const on = activeStars.has(b.star);
     return `<button class="pill ${on ? '' : 'off'}" onclick="toggleStar(${b.star})">
@@ -266,12 +366,50 @@ function renderLegend(artistQueries = []) {
     const col = ARTIST_RING_COLORS[idx % ARTIST_RING_COLORS.length];
     return `<span class="pill"><span class="dot" style="background:${col};"></span><span>${q}</span></span>`;
   }).join("");
-  document.getElementById("legend").innerHTML = starHtml + artistHtml;
+  document.getElementById("legend").innerHTML = starControlsHtml + starHtml + artistHtml;
 }
 window.toggleStar = function(star) {
   if (activeStars.has(star)) activeStars.delete(star); else activeStars.add(star);
   draw();
 };
+window.selectAllStars = function() {
+  for (const b of STAR_BUCKETS) activeStars.add(b.star);
+  draw();
+};
+window.clearAllStars = function() {
+  activeStars.clear();
+  draw();
+};
+window.clearFilters = function() {
+  document.getElementById("artist-filter").value = "";
+  document.getElementById("date-from").value = "";
+  document.getElementById("date-to").value = "";
+  document.getElementById("outliers-only").checked = false;
+  draw();
+};
+
+function normalizeDateBound(raw, isEnd) {
+  if (!raw) return "";
+  if (/^\d{4}$/.test(raw)) return isEnd ? `${raw}-12-31` : `${raw}-01-01`;
+  if (/^\d{4}-\d{2}$/.test(raw)) return isEnd ? `${raw}-31` : `${raw}-01`;
+  return raw.slice(0, 10);
+}
+
+function matchesDateRange(p, dateField, dateFrom, dateTo) {
+  if (!dateFrom && !dateTo) return true;
+  const raw = (dateField === "rd" ? p.rd : p.sd) || "";
+  if (!raw) return false;
+  if (dateFrom && normalizeDateBound(raw, false) < dateFrom) return false;
+  if (dateTo && normalizeDateBound(raw, true) > dateTo) return false;
+  return true;
+}
+
+function isPointVisible(p, outliersOnly, dateField, dateFrom, dateTo) {
+  if (!activeStars.has(starBucket(p.r))) return false;
+  if (outliersOnly && (p.p === null || Math.abs(p.p - p.r) < 1.2)) return false;
+  if (!matchesDateRange(p, dateField, dateFrom, dateTo)) return false;
+  return true;
+}
 
 const canvas = document.getElementById("galaxy");
 const ctx = canvas.getContext("2d");
@@ -331,7 +469,7 @@ function colorFor(p, mode) {
     if (gap <= -0.5) return "#fca5a5";
     return "#64748b";
   }
-  const found = STAR_BUCKETS.find(b => b.star === Math.floor(p.r));
+  const found = STAR_BUCKETS.find(b => b.star === starBucket(p.r));
   return found ? found.color : "#64748b";
 }
 
@@ -362,11 +500,10 @@ function drawDiagGrid(w, h) {
   ctx.restore();
 }
 
-function renderTable(queriesLower, outliersOnly) {
+function renderTable(queriesLower, outliersOnly, dateField, dateFrom, dateTo) {
   const rows = POINTS.filter(p => {
-    if (!activeStars.has(Math.floor(p.r))) return false;
-    if (outliersOnly && (p.p === null || Math.abs(p.p - p.r) < 1.2)) return false;
-    if (queriesLower.length && !queriesLower.some(q => p.a.toLowerCase().includes(q) || p.t.toLowerCase().includes(q))) return false;
+    if (!isPointVisible(p, outliersOnly, dateField, dateFrom, dateTo)) return false;
+    if (queriesLower.length && !queriesLower.some(q => matchesQuery(p, q, true))) return false;
     return true;
   });
 
@@ -383,7 +520,7 @@ function renderTable(queriesLower, outliersOnly) {
     return (vx - vy) * sortDir;
   });
 
-  for (const col of ["a", "t", "r", "p", "pr", "pt", "gap"]) {
+  for (const col of ["id", "a", "t", "r", "p", "pr", "pt", "gap"]) {
     const el = document.getElementById(`sort-${col}`);
     if (el) el.textContent = (col === sortCol) ? (sortDir > 0 ? "▲" : "▼") : "";
   }
@@ -404,6 +541,7 @@ function renderTable(queriesLower, outliersOnly) {
       ? `<button onclick="playTrackById(${p.id})" style="padding:3px 9px;">&#9654;</button>`
       : `<span style="color:#475569;">—</span>`;
     return `<tr>
+      <td class="num" style="color:#64748b; font-family:ui-monospace,monospace;">${p.id}</td>
       <td><strong>${p.a}</strong></td>
       <td>${p.t}</td>
       <td class="num">${p.r.toFixed(1)}★</td>
@@ -431,9 +569,13 @@ function draw() {
   renderLegend(queries);
   const queriesLower = queries.map(q => q.toLowerCase());
   const outliersOnly = document.getElementById("outliers-only").checked;
+  const dateField = document.getElementById("date-field").value;
+  const dateFrom = document.getElementById("date-from").value;
+  const dateTo = document.getElementById("date-to").value;
+  const dimNonMatching = document.getElementById("dim-nonmatching").checked;
 
   if (isTable) {
-    renderTable(queriesLower, outliersOnly);
+    renderTable(queriesLower, outliersOnly, dateField, dateFrom, dateTo);
     return;
   }
 
@@ -447,27 +589,43 @@ function draw() {
 
   if (viewMode === "diag") drawDiagGrid(w, h);
 
-  const hasFilter = queriesLower.length > 0;
+  const hasArtistFilter = queriesLower.length > 0;
   const mode = document.getElementById("color-mode").value;
   screenPts = [];
+  const dimmed = [];
+  const activePts = [];
   const highlighted = [];
 
   for (const p of POINTS) {
-    if (!activeStars.has(Math.floor(p.r))) continue;
     if (viewMode === "diag" && p.p === null) continue;
-    if (outliersOnly && (p.p === null || Math.abs(p.p - p.r) < 1.2)) continue;
+    const matches = isPointVisible(p, outliersOnly, dateField, dateFrom, dateTo);
+    if (!matches && !dimNonMatching) continue;
     const [nx, ny] = getNormCoords(p, viewMode);
     const [sx, sy] = toScreen(nx, ny, w, h);
-    const matchIdx = hasFilter ? queriesLower.findIndex(q => p.a.toLowerCase().includes(q)) : -1;
+    if (!matches) {
+      dimmed.push({ sx, sy, p });
+      continue;
+    }
+    const matchIdx = hasArtistFilter ? queriesLower.findIndex(q => matchesQuery(p, q, false)) : -1;
     screenPts.push({ sx, sy, p });
     if (matchIdx >= 0) {
       highlighted.push({ sx, sy, p, ringColor: ARTIST_RING_COLORS[matchIdx % ARTIST_RING_COLORS.length] });
-      continue;
+    } else {
+      activePts.push({ sx, sy, p });
     }
-    ctx.globalAlpha = hasFilter ? 0.14 : 0.78;
-    ctx.fillStyle = colorFor(p, mode);
+  }
+  for (const dp of dimmed) {
+    ctx.globalAlpha = 0.12;
+    ctx.fillStyle = colorFor(dp.p, mode);
     ctx.beginPath();
-    ctx.arc(sx, sy, hasFilter ? 2.6 : Math.min(5.2, 2.8 + Math.log2(zoom + 1) * 0.8), 0, Math.PI * 2);
+    ctx.arc(dp.sx, dp.sy, 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const ap of activePts) {
+    ctx.globalAlpha = hasArtistFilter ? 0.14 : 0.78;
+    ctx.fillStyle = colorFor(ap.p, mode);
+    ctx.beginPath();
+    ctx.arc(ap.sx, ap.sy, hasArtistFilter ? 2.6 : Math.min(5.2, 2.8 + Math.log2(zoom + 1) * 0.8), 0, Math.PI * 2);
     ctx.fill();
   }
   for (const hp of highlighted) {
@@ -531,7 +689,7 @@ window.addEventListener("mousemove", (e) => {
   if (!best) { tooltip.style.display = "none"; return; }
   const p = best.p;
   const predTxt = p.p !== null ? ` | OOF Pred: ${p.p.toFixed(2)}★` : "";
-  tooltip.innerHTML = `<strong>${p.a}</strong><br>${p.t}<br><span style="color:#94a3b8;">Actual: ${p.r.toFixed(1)}★${predTxt}</span>`;
+  tooltip.innerHTML = `<strong>${p.a}</strong><br>${p.t} <span style="color:#64748b; font-size:11px;">(ID: ${p.id})</span><br><span style="color:#94a3b8;">Actual: ${p.r.toFixed(1)}★${predTxt}</span>`;
   tooltip.style.left = `${Math.min(rect.width - 240, best.sx + 12)}px`;
   tooltip.style.top = `${Math.max(8, best.sy - 12)}px`;
   tooltip.style.display = "block";
@@ -558,8 +716,30 @@ draw();
 """
 
 
+def _enrich_live_dates(points: List[Dict[str, Any]]) -> None:
+    """Attaches live release_date (rd) and last_scored_at (sd) from kpop_ratings.db."""
+    import sqlite3
+    from config import KPOP_DB_PATH
+    if not KPOP_DB_PATH.exists():
+        return
+    conn = sqlite3.connect(f"file:{KPOP_DB_PATH}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            "SELECT tr.id, COALESCE(al.release_date, ''), COALESCE(tr.last_scored_at, '') "
+            "FROM tracks tr JOIN albums al ON tr.album_id = al.id"
+        ).fetchall()
+        date_map = {int(tid): (rd, sd) for tid, rd, sd in rows}
+    finally:
+        conn.close()
+    for p in points:
+        rd, sd = date_map.get(int(p["id"]), ("", ""))
+        p["rd"] = rd
+        p["sd"] = sd
+
+
 def serve_galaxy(port: int = 5006, recompute: bool = False) -> None:
     points = build_or_load_galaxy(force_recompute=recompute)
+    _enrich_live_dates(points)
     html_bytes = HTML_TEMPLATE.replace("__POINTS_JSON__", json.dumps(points, ensure_ascii=False)).encode("utf-8")
 
     class _Handler(BaseHTTPRequestHandler):

@@ -244,7 +244,19 @@ def build_embedding_cache(
                     pass
 
     cached_vectors, manifest = load_embedding_cache()
-    all_pending = [t for t in all_tracks if t.track_id not in cached_vectors]
+    override_refresh_ids: set[int] = set()
+    all_pending: List[TrackRecord] = []
+    for t in all_tracks:
+        ov_path = _find_existing_local(AUDIO_OVERRIDES_DIR, t.track_id)
+        if t.track_id not in cached_vectors:
+            all_pending.append(t)
+        elif ov_path is not None:
+            ov_mtime = round(ov_path.stat().st_mtime, 3)
+            meta = manifest.get(str(t.track_id), {})
+            if meta.get("audio_source") != "override" or meta.get("override_mtime") != ov_mtime:
+                all_pending.append(t)
+                override_refresh_ids.add(t.track_id)
+
     skipped_unmatched: List[TrackRecord] = []
     if not retry_unmatched and prev_unmatched_ids:
         pending = []
@@ -255,6 +267,13 @@ def build_embedding_cache(
                 pending.append(t)
     else:
         pending = all_pending
+
+    if override_refresh_ids and DEFAULT_WINDOWS_NPZ_PATH.exists():
+        win_vecs, _ = load_embedding_cache(npz_path=DEFAULT_WINDOWS_NPZ_PATH, manifest_path=None)
+        if any(tid in win_vecs for tid in override_refresh_ids):
+            for tid in override_refresh_ids:
+                win_vecs.pop(tid, None)
+            save_embedding_cache(win_vecs, {}, npz_path=DEFAULT_WINDOWS_NPZ_PATH, manifest_path=None)
 
     print(
         f"Total target tracks: {len(all_tracks)} | Already cached: {len(all_tracks) - len(all_pending)} "
@@ -308,6 +327,10 @@ def build_embedding_cache(
                 "is_title_track": rec.is_title_track,
                 "audio_source": src,
             }
+            if src == "override":
+                ov_p = _find_existing_local(AUDIO_OVERRIDES_DIR, rec.track_id)
+                if ov_p is not None:
+                    manifest[str(rec.track_id)]["override_mtime"] = round(ov_p.stat().st_mtime, 3)
             newly_embedded += 1
         batch_items.clear()
 

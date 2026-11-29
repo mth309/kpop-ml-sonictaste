@@ -95,17 +95,19 @@ def _artist_match_score(expected_artist: str, candidate_artist: str) -> float:
             continue
         if alias_norm == cand_norm:
             return 1.0
-        if alias_norm in cand_norm or cand_norm in alias_norm:
+        if alias_norm in cand_norm:
             return 0.85
 
     collab_tokens = [_normalize_text(p) for p in re.split(r"(?:,|&|/|\bfeat\.?\b|\bft\.?\b|\bx\b)", candidate_artist, flags=re.IGNORECASE)]
     if exp_norm in collab_tokens:
         return 0.90
 
-    if exp_norm in cand_norm or cand_norm in exp_norm:
+    if exp_norm in cand_norm:
         return 0.75
 
-    return 0.75 if SequenceMatcher(None, exp_norm, cand_norm).ratio() >= 0.80 else 0.0
+    if min(len(exp_norm), len(cand_norm)) >= 6 and SequenceMatcher(None, exp_norm, cand_norm).ratio() >= 0.85:
+        return 0.75
+    return 0.0
 
 
 def _artist_matches(expected_artist: str, candidate_artist: str) -> bool:
@@ -256,14 +258,19 @@ def resolve_track_audio(track_id: int, artist_name: str, track_title: str) -> Op
     if cached_path:
         return PreviewMatch(source="cache", local_path=cached_path)
 
-    # Try Deezer first (MP3), then iTunes (M4A)
+    # Try Deezer first (MP3); if not an exact/alias match, also check iTunes (M4A) and pick better artist match
     hit = _search_deezer(artist_name, track_title)
     source_name = "deezer"
     ext = ".mp3"
-    if not hit:
-        hit = _search_itunes(artist_name, track_title)
-        source_name = "itunes"
-        ext = ".m4a"
+    deezer_score = _artist_match_score(artist_name, hit[1]) if hit else 0.0
+    if not hit or deezer_score < 1.0:
+        it_hit = _search_itunes(artist_name, track_title)
+        if it_hit:
+            it_score = _artist_match_score(artist_name, it_hit[1])
+            if not hit or it_score > deezer_score:
+                hit = it_hit
+                source_name = "itunes"
+                ext = ".m4a"
 
     if not hit:
         return None

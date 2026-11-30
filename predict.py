@@ -213,8 +213,8 @@ def score_audio(file_path: Optional[str] = None, query: Optional[str] = None) ->
     print("\n=== Taste Prediction ===")
     print(f"  Cosine k-NN (k=12, mid) : {knn_pred:.2f}*")
     print(f"  {ridge_label:<24}: {ridge_pred:.2f}*")
-    print(f"  PyTorch LayerAttnLin    : {torch_pred:.2f}*  (Hit prob >=4.0*: {hit_prob*100:.0f}%)")
-    print(f"  Ensemble (60R + 40T)    : {blend_pred:.2f}*  ({'Likely Hit >=4.0*' if blend_pred >= 4.0 else 'Below Hit Threshold'})")
+    print(f"  PyTorch LayerAttnLin    : {torch_pred:.2f}*  (Hit prob >=3.5*: {hit_prob*100:.0f}%)")
+    print(f"  Ensemble (60R + 40T)    : {blend_pred:.2f}*  ({'Likely Hit >=3.5*' if blend_pred >= 3.5 else 'Below Hit Threshold'})")
 
     print("\n--- Top 5 Sonic Twins in Your Library ---")
     for nb in ens.knn_model.explain(query_emb[0], top_k=5):
@@ -353,7 +353,7 @@ def predict_artist_top_tracks_data(
     return {
         "matched_artist": matched_artist,
         "avg_score": round(float(ens.blends.mean()), 2),
-        "hit_count": int((ens.blends >= 4.0).sum()),
+        "hit_count": int((ens.blends >= 3.5).sum()),
         "total_tracks": len(valid_titles),
         "n_library_tracks": int(len(ds.track_ids)),
         "tracks": tracks_out,
@@ -383,7 +383,7 @@ def score_artist_top_tracks(artist_query: str, top_n: int = 5) -> None:
     print("-" * 102)
     print(
         f"Estimated Top-{result['total_tracks']} Compatibility Avg: {result['avg_score']:.2f}* "
-        f"({result['hit_count']}/{result['total_tracks']} predicted >=4.0* hits)"
+        f"({result['hit_count']}/{result['total_tracks']} predicted >=3.5* hits)"
     )
 
 

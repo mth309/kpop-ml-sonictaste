@@ -30,7 +30,7 @@ def _zscore(arr: np.ndarray) -> np.ndarray:
 def compute_metrics(
     y_true: np.ndarray,
     y_pred: np.ndarray,
-    hit_threshold: float = 4.0,
+    hit_threshold: float = 3.5,
     y_hit_score: np.ndarray | None = None,
 ) -> Dict[str, float]:
     """Computes regression, rank-ordering, and hit-detection metrics."""
@@ -47,7 +47,7 @@ def compute_metrics(
     else:
         auc = float("nan")
 
-    # Top-20% Hit Precision: among the top 20% highest-predicted tracks, how many are >= 4.0?
+    # Top-20% Hit Precision: among the top 20% highest-predicted tracks, how many are >= 3.5?
     top_n = max(1, int(len(hit_ranker) * 0.20))
     top_idx = np.argsort(-hit_ranker)[:top_n]
     top20_hit_prec = float(y_hit[top_idx].mean())
@@ -331,7 +331,7 @@ def run_clusters_benchmark(n_splits: int = 5, tau: float = 0.05) -> None:
         ]
         print(
             f"  Cluster {c}: {int(mask.sum()):4d} tracks | Mean {c_ratings.mean():.2f} | "
-            f"Hit {(c_ratings >= 4.0).mean()*100:4.1f}% | Exemplars: {', '.join(exemplars)}"
+            f"Hit {(c_ratings >= 3.5).mean()*100:4.1f}% | Exemplars: {', '.join(exemplars)}"
         )
 
     oof_ridge_contrast = np.zeros(n, dtype=np.float32)
@@ -448,7 +448,7 @@ def main() -> None:
         return
 
     dataset = load_aligned_dataset(sync_from_db=True)
-    print(f"Aligned dataset: {len(dataset.track_ids)} tracks | Mean rating: {dataset.ratings.mean():.2f} | Hit (>=4.0) rate: {(dataset.ratings >= 4.0).mean()*100:.1f}%")
+    print(f"Aligned dataset: {len(dataset.track_ids)} tracks | Mean rating: {dataset.ratings.mean():.2f} | Hit (>=3.5) rate: {(dataset.ratings >= 3.5).mean()*100:.1f}%")
 
     if args.sweep:
         run_weight_decay_sweep(dataset, n_splits=args.folds)

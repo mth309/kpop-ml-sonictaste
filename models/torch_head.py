@@ -194,7 +194,7 @@ class TorchTasteModel:
             lr=self.lr,
         )
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=self.epochs)
-        # Dual-task objective: SmoothL1 for star rating + BCEWithLogits for Hit (>= 4.0*)
+        # Dual-task objective: SmoothL1 for star rating + BCEWithLogits for Hit (>= 3.5*)
         reg_criterion = nn.SmoothL1Loss(beta=0.5)
         hit_criterion = nn.BCEWithLogitsLoss()
 
@@ -203,7 +203,7 @@ class TorchTasteModel:
             for xb, yb in loader:
                 xb = xb.to(self.device)
                 yb = yb.to(self.device)
-                y_hit = (yb >= 4.0).float()
+                y_hit = (yb >= 3.5).float()
                 optimizer.zero_grad(set_to_none=True)
                 score_pred, hit_logit = model(xb)
                 loss = reg_criterion(score_pred, yb) + 0.5 * hit_criterion(hit_logit, y_hit)
@@ -216,7 +216,7 @@ class TorchTasteModel:
         return self
 
     def predict_with_hit_prob(self, embeddings: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Returns (predicted_ratings, hit_probabilities) for >=4.0* tracks."""
+        """Returns (predicted_ratings, hit_probabilities) for >=3.5* tracks."""
         if self.model is None:
             raise RuntimeError("TorchTasteModel must be fit() before calling predict()")
         self.model.eval()

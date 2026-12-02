@@ -430,16 +430,63 @@ def run_clusters_benchmark(n_splits: int = 5, tau: float = 0.05) -> None:
     _print_metrics_table(f"Experiment E: Cluster Experts ({n} tracks, {n_splits}-Fold CV)", results)
 
 
+def run_validate_benchmark(n_splits: int = 5) -> None:
+    """Clean 5-fold Artist-Grouped CV report for the 5 production pipeline models (no experimental clutter)."""
+    win_ds = load_aligned_dataset(npz_path=DEFAULT_WINDOWS_NPZ_PATH, sync_from_db=True)
+    base_ds = load_aligned_dataset(sync_from_db=True)
+
+    aligned, _, X_contrast_all = build_contrast_features(base_ds, win_ds)
+    X_base_all = aligned.embeddings
+    y_all = aligned.ratings
+    n = len(aligned.track_ids)
+
+    print(
+        f"Aligned dataset: {n} tracks | Mean rating: {y_all.mean():.2f} "
+        f"| Hit (>=3.5) rate: {(y_all >= 3.5).mean()*100:.1f}%"
+    )
+
+    oof_dummy = np.zeros(n, dtype=np.float32)
+    oof_knn = np.zeros(n, dtype=np.float32)
+    oof_ridge_contrast = np.zeros(n, dtype=np.float32)
+    oof_torch_lin = np.zeros(n, dtype=np.float32)
+    oof_torch_lin_hit = np.zeros(n, dtype=np.float32)
+
+    for train_idx, val_idx in iter_group_kfold_splits(aligned, n_splits=n_splits):
+        y_tr = y_all[train_idx]
+        oof_dummy[val_idx] = DummyMeanModel().fit(X_base_all[train_idx], y_tr).predict(X_base_all[val_idx])
+        oof_knn[val_idx] = CosineKNNModel(k=12, layer_mode="mid").fit(X_base_all[train_idx], y_tr).predict(X_base_all[val_idx])
+        oof_ridge_contrast[val_idx] = RidgeBaselineModel(layer_mode="mean").fit(X_contrast_all[train_idx], y_tr).predict(X_contrast_all[val_idx])
+
+        tm_lin = TorchTasteModel(arch="linear").fit(X_base_all[train_idx], y_tr)
+        oof_torch_lin[val_idx], oof_torch_lin_hit[val_idx] = tm_lin.predict_with_hit_prob(X_base_all[val_idx])
+
+    oof_blend = 0.60 * oof_ridge_contrast + 0.40 * oof_torch_lin
+    oof_hit_blend = 0.50 * _zscore(oof_ridge_contrast) + 0.50 * _zscore(oof_torch_lin_hit)
+
+    results = {
+        "Dummy Mean": compute_metrics(y_all, oof_dummy),
+        "Cosine k-NN (k=12)": compute_metrics(y_all, oof_knn),
+        "RidgeCV (mid+5sStd)": compute_metrics(y_all, oof_ridge_contrast),
+        "PyTorch LayerAttnLin": compute_metrics(y_all, oof_torch_lin, y_hit_score=oof_torch_lin_hit),
+        "Blend (60R_std+40T)": compute_metrics(y_all, oof_blend, y_hit_score=oof_hit_blend),
+    }
+    _print_metrics_table(f"Production Validation ({n} tracks, {n_splits}-Fold Artist-Grouped CV)", results)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Phase 3 taste prediction baselines.")
     parser.add_argument("--layers", default="mid", choices=["mean", "upper", "mid", "last"], help="MERT layer pooling mode.")
     parser.add_argument("--folds", type=int, default=5, help="Number of GroupKFold splits.")
     parser.add_argument("--holdout", type=str, default="", help="Comma-separated artist names to hold out for validation.")
+    parser.add_argument("--validate", action="store_true", help="Run clean 5-fold CV for the production baseline models.")
     parser.add_argument("--sweep", action="store_true", help="Sweep PyTorch normalization & weight_decay settings.")
     parser.add_argument("--windows", action="store_true", help="Evaluate 5-second TemporalAttentionLinear on window cache.")
     parser.add_argument("--clusters", action="store_true", help="Experiment E: evaluate unsupervised K-Means style experts.")
     args = parser.parse_args()
 
+    if args.validate:
+        run_validate_benchmark(n_splits=args.folds)
+        return
     if args.windows:
         run_windows_benchmark(n_splits=args.folds)
         return

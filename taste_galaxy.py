@@ -155,6 +155,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   canvas { width:100%; height:68vh; min-height:460px; display:block; cursor:grab; }
   canvas:active { cursor:grabbing; }
   #tooltip { position:absolute; pointer-events:none; background:#020617ee; border:1px solid var(--border); border-radius:8px; padding:7px 10px; font-size:12px; max-width:260px; display:none; z-index:10; }
+  .pinned-tooltip { position:absolute; background:#020617f2; border:1px solid var(--accent); border-radius:8px; padding:7px 22px 7px 10px; font-size:12px; max-width:260px; z-index:8; box-shadow:0 4px 14px rgba(0,0,0,0.45); }
+  #pinned-leaders { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:7; }
+  .pinned-close { position:absolute; top:3px; right:6px; background:transparent; border:none; color:var(--muted); cursor:pointer; font-size:13px; line-height:1; padding:1px 3px; }
+  .pinned-close:hover { color:#fff; }
   .player { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:10px 16px; }
   audio { height:34px; flex:1 1 320px; }
   .table-box { display:none; background:var(--card); border:1px solid var(--border); border-radius:12px; overflow:hidden; }
@@ -182,7 +186,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   <div class="bar">
     <div>
       <h1>SonicTaste — 2D Taste Explorer</h1>
-      <div class="sub">Scroll to zoom, drag to pan, hover for details, <strong>click any dot to play its 30s preview</strong>.</div>
+      <div class="sub">Scroll to zoom, drag to pan, hover for details, <strong>click any dot to play</strong>, <strong>Shift+click or right-click to pin bubbles</strong>.</div>
     </div>
     <div class="controls">
       <select id="view-mode" onchange="onViewModeChange()">
@@ -223,6 +227,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
   <div class="canvas-box" id="canvas-box">
     <canvas id="galaxy"></canvas>
+    <svg id="pinned-leaders"></svg>
+    <div id="pinned-tooltips"></div>
     <div id="tooltip"></div>
   </div>
 
@@ -380,11 +386,17 @@ window.clearAllStars = function() {
   activeStars.clear();
   draw();
 };
+const pinnedIds = new Set();
 window.clearFilters = function() {
   document.getElementById("artist-filter").value = "";
   document.getElementById("date-from").value = "";
   document.getElementById("date-to").value = "";
   document.getElementById("outliers-only").checked = false;
+  pinnedIds.clear();
+  draw();
+};
+window.unpinTrack = function(id) {
+  pinnedIds.delete(id);
   draw();
 };
 
@@ -639,6 +651,90 @@ function draw() {
     ctx.stroke();
   }
   ctx.globalAlpha = 1.0;
+  for (const sp of screenPts) {
+    if (!pinnedIds.has(sp.p.id)) continue;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(sp.sx, sp.sy, 6.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  renderPinnedTooltips(w, h);
+}
+
+function formatTooltipHtml(p) {
+  const predTxt = p.p !== null ? ` | OOF Pred: ${p.p.toFixed(2)}★` : "";
+  return `<strong>${p.a}</strong><br>${p.t} <span style="color:#64748b; font-size:11px;">(ID: ${p.id})</span><br><span style="color:#94a3b8;">Actual: ${p.r.toFixed(1)}★${predTxt}</span>`;
+}
+
+function renderPinnedTooltips(w, h) {
+  const host = document.getElementById("pinned-tooltips");
+  const svg = document.getElementById("pinned-leaders");
+  if (!host) return;
+  const visible = screenPts
+    .filter(sp => pinnedIds.has(sp.p.id) && sp.sx >= 0 && sp.sy >= 0 && sp.sx <= w && sp.sy <= h)
+    .sort((a, b) => a.sy - b.sy || a.sx - b.sx);
+  if (!visible.length) {
+    host.innerHTML = "";
+    if (svg) svg.innerHTML = "";
+    return;
+  }
+
+  host.innerHTML = visible.map(sp => `
+    <div class="pinned-tooltip" data-id="${sp.p.id}" style="left:0px; top:0px;">
+      <button type="button" class="pinned-close" onclick="unpinTrack(${sp.p.id})" title="Unpin">&times;</button>
+      ${formatTooltipHtml(sp.p)}
+    </div>
+  `).join("");
+
+  const placed = [];
+  const gap = 8;
+  const overlaps = (a, b) => !(a.r + gap <= b.l || a.l >= b.r + gap || a.b + gap <= b.t || a.t >= b.b + gap);
+  const lines = [];
+
+  visible.forEach((sp, i) => {
+    const el = host.children[i];
+    const bw = el.offsetWidth || 220;
+    const bh = el.offsetHeight || 62;
+    const clampX = (x) => Math.max(8, Math.min(w - bw - 8, x));
+    const clampY = (y) => Math.max(8, Math.min(h - bh - 8, y));
+
+    const candidates = [
+      [sp.sx + 14, sp.sy - bh - 10],   // top-right
+      [sp.sx + 14, sp.sy + 12],        // bottom-right
+      [sp.sx - bw - 14, sp.sy - bh - 10], // top-left
+      [sp.sx - bw - 14, sp.sy + 12],   // bottom-left
+    ];
+    // Add vertical push-down / push-up fallbacks if all 4 corners collide
+    for (let step = 1; step <= 6; step++) {
+      candidates.push([sp.sx + 14, sp.sy + 12 + step * (bh + gap)]);
+      candidates.push([sp.sx + 14, sp.sy - bh - 10 - step * (bh + gap)]);
+      candidates.push([sp.sx - bw - 14, sp.sy + 12 + step * (bh + gap)]);
+    }
+
+    let chosen = null;
+    for (const [cx, cy] of candidates) {
+      const l = clampX(cx), t = clampY(cy);
+      const box = { l, t, r: l + bw, b: t + bh };
+      if (!placed.some(p => overlaps(box, p))) {
+        chosen = box;
+        break;
+      }
+    }
+    if (!chosen) {
+      const l = clampX(sp.sx + 14), t = clampY(sp.sy + 12);
+      chosen = { l, t, r: l + bw, b: t + bh };
+    }
+    placed.push(chosen);
+    el.style.left = `${chosen.l}px`;
+    el.style.top = `${chosen.t}px`;
+
+    const ax = Math.max(chosen.l, Math.min(chosen.r, sp.sx));
+    const ay = Math.max(chosen.t, Math.min(chosen.b, sp.sy));
+    lines.push(`<line x1="${sp.sx.toFixed(1)}" y1="${sp.sy.toFixed(1)}" x2="${ax.toFixed(1)}" y2="${ay.toFixed(1)}" stroke="#6366f1" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.85" />`);
+  });
+
+  if (svg) svg.innerHTML = lines.join("");
 }
 
 function findNearest(mx, my) {
@@ -664,13 +760,31 @@ canvas.addEventListener("wheel", (e) => {
 }, { passive: false });
 
 canvas.addEventListener("mousedown", (e) => {
-  dragging = true; moved = false; lastX = e.clientX; lastY = e.clientY;
+  if (e.button === 0) {
+    dragging = true; moved = false; lastX = e.clientX; lastY = e.clientY;
+  }
+});
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const hit = findNearest(e.clientX - rect.left, e.clientY - rect.top);
+  if (hit) {
+    if (pinnedIds.has(hit.p.id)) pinnedIds.delete(hit.p.id); else pinnedIds.add(hit.p.id);
+    draw();
+  }
 });
 window.addEventListener("mouseup", (e) => {
-  if (dragging && !moved) {
+  if (e.button === 0 && dragging && !moved) {
     const rect = canvas.getBoundingClientRect();
     const hit = findNearest(e.clientX - rect.left, e.clientY - rect.top);
-    if (hit) playTrack(hit.p);
+    if (hit) {
+      if (e.shiftKey) {
+        if (pinnedIds.has(hit.p.id)) pinnedIds.delete(hit.p.id); else pinnedIds.add(hit.p.id);
+        draw();
+      } else {
+        playTrack(hit.p);
+      }
+    }
   }
   dragging = false;
 });
@@ -686,10 +800,8 @@ window.addEventListener("mousemove", (e) => {
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
   if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) { tooltip.style.display = "none"; return; }
   const best = findNearest(mx, my);
-  if (!best) { tooltip.style.display = "none"; return; }
-  const p = best.p;
-  const predTxt = p.p !== null ? ` | OOF Pred: ${p.p.toFixed(2)}★` : "";
-  tooltip.innerHTML = `<strong>${p.a}</strong><br>${p.t} <span style="color:#64748b; font-size:11px;">(ID: ${p.id})</span><br><span style="color:#94a3b8;">Actual: ${p.r.toFixed(1)}★${predTxt}</span>`;
+  if (!best || pinnedIds.has(best.p.id)) { tooltip.style.display = "none"; return; }
+  tooltip.innerHTML = formatTooltipHtml(best.p);
   tooltip.style.left = `${Math.min(rect.width - 240, best.sx + 12)}px`;
   tooltip.style.top = `${Math.max(8, best.sy - 12)}px`;
   tooltip.style.display = "block";
